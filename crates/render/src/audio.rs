@@ -294,7 +294,7 @@ fn nested_mix(project: &Project, nested: &Sequence, m0: i64, len: usize, sr: u32
             let i0 = pos.floor() as usize;
             let fr = (pos - i0 as f64) as f32;
             let a = src.get(i0).copied().unwrap_or(0.0);
-            let b = src.get(i0 + 1).copied().unwrap_or(a);
+            let b = src.get(i0.saturating_add(1)).copied().unwrap_or(a);
             *d = a + (b - a) * fr;
         }
     }
@@ -382,7 +382,7 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
                     let i0 = pos.floor().max(0.0) as usize;
                     let fr = (pos - i0 as f64) as f32;
                     let a = ch.get(i0).copied().unwrap_or(0.0);
-                    let bb = ch.get(i0 + 1).copied().unwrap_or(a);
+                    let bb = ch.get(i0.saturating_add(1)).copied().unwrap_or(a);
                     b.channels[c][i] = a + (bb - a) * fr;
                 }
             }

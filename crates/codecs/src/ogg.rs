@@ -110,7 +110,7 @@ impl OggSource {
             kind: MediaKind::AudioOnly,
             duration: Tick::from_units(frames, rate as i64),
             video: None,
-            audio_streams: vec![AudioStreamInfo { sample_rate: rate, channels: channels.max(1), codec: codec.into(), bits_per_sample: None }],
+            audio_streams: vec![AudioStreamInfo { sample_rate: rate, channels, codec: codec.into(), bits_per_sample: None }.clamped()],
             container: "Ogg".into(),
             start_timecode: None,
             file_size: Some(bytes.0.len()),
@@ -218,14 +218,14 @@ impl MediaSource for OggSource {
         let ratio = OPUS_RATE as f64 / sample_rate as f64;
         let exact = sample_rate == OPUS_RATE;
         let s0 = if exact { start } else { (start as f64 * ratio).floor() as i64 };
-        let need = if exact { frames as i64 } else { (frames as f64 * ratio).ceil() as i64 + 2 };
+        let need = if exact { frames as i64 } else { ((frames as f64 * ratio).ceil() as i64).saturating_add(2) };
         let mut src: Vec<Vec<f32>> = vec![vec![0.0; need.max(0) as usize]; ch];
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
         let n = timing.starts.len();
         let mut i = timing.starts.partition_point(|&x| x <= s0.max(0)).saturating_sub(1);
         while i < n {
             let pk_start = timing.starts[i];
-            if pk_start >= s0 + need || pk_start >= timing.total {
+            if pk_start >= s0.saturating_add(need) || pk_start >= timing.total {
                 break;
             }
             let pk = self.opus_packet(&mut st, head, timing, i)?;
@@ -258,7 +258,7 @@ impl MediaSource for OggSource {
             let f = (pos - i0 as f64) as f32;
             for c in 0..ch {
                 let a = src[c].get(i0).copied().unwrap_or(0.0);
-                let b = src[c].get(i0 + 1).copied().unwrap_or(a);
+                let b = src[c].get(i0.saturating_add(1)).copied().unwrap_or(a);
                 out.channels[c][k] = a + (b - a) * f;
             }
         }

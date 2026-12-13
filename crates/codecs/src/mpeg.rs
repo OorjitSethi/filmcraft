@@ -600,8 +600,9 @@ impl MpegSource {
                 self.info.kind = MediaKind::AudioOnly;
             }
         }
-        self.info.audio_streams =
-            vec![AudioStreamInfo { sample_rate: rate.max(1), channels: channels.max(1) as u32, codec: codec_name, bits_per_sample: bits }];
+        self.info.audio_streams = vec![
+            AudioStreamInfo { sample_rate: rate, channels: u32::try_from(channels).unwrap_or(u32::MAX), codec: codec_name, bits_per_sample: bits }.clamped(),
+        ];
         Some(AudioTrack {
             stream: ai,
             codec,
@@ -791,12 +792,12 @@ impl MediaSource for MpegSource {
         let ratio = a.rate as f64 / sample_rate as f64;
         let exact = a.rate == sample_rate;
         let s0 = if exact { start } else { (start as f64 * ratio).floor() as i64 };
-        let need = if exact { frames as i64 } else { (frames as f64 * ratio).ceil() as i64 + 2 };
+        let need = if exact { frames as i64 } else { ((frames as f64 * ratio).ceil() as i64).saturating_add(2) };
         let mut src: Vec<Vec<f32>> = vec![vec![0.0; need.max(0) as usize]; ch];
         let mut st = a.state.lock().unwrap_or_else(|e| e.into_inner());
         // units overlapping [s0, s0 + need)
         let mut i = a.starts.partition_point(|&s| s <= s0).saturating_sub(1);
-        while i < a.starts.len() && a.starts[i] < s0 + need {
+        while i < a.starts.len() && a.starts[i] < s0.saturating_add(need) {
             if a.starts[i] + a.lens[i] as i64 > s0 {
                 let pk = self.audio_unit(a, &mut st, i)?;
                 for (c, dst) in src.iter_mut().enumerate() {
@@ -826,7 +827,7 @@ impl MediaSource for MpegSource {
             let f = (pos - i0 as f64) as f32;
             for c in 0..ch {
                 let x = src[c].get(i0).copied().unwrap_or(0.0);
-                let y = src[c].get(i0 + 1).copied().unwrap_or(x);
+                let y = src[c].get(i0.saturating_add(1)).copied().unwrap_or(x);
                 out.channels[c][k] = x + (y - x) * f;
             }
         }

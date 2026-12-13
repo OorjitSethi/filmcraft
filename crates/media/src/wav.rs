@@ -76,6 +76,11 @@ impl WavSource {
         if !(tag == 1 || float) || ch == 0 || !matches!(bits, 8 | 16 | 24 | 32 | 64) {
             return Err(MediaError::Unsupported(format!("{name}: WAV format tag {tag}, {bits} bits")));
         }
+        // The channel count is the sample layout, so it cannot be clamped like other containers'
+        // stream info: refuse a header outside the limits every source keeps.
+        if u32::from(ch) > crate::MAX_AUDIO_CHANNELS || rate == 0 || rate > crate::MAX_AUDIO_SAMPLE_RATE {
+            return Err(MediaError::Unsupported(format!("{name}: WAV with {ch} channels at {rate} Hz")));
+        }
         let frame_bytes = ch as usize * bits as usize / 8;
         let frames = len / frame_bytes;
         let time_reference = bext_tr.or(ixml_tr);
@@ -138,7 +143,7 @@ impl MediaSource for WavSource {
         // Linear-interpolating resample when rates differ (the audio crate provides sinc resampling).
         let ratio = self.rate as f64 / sample_rate as f64;
         for i in 0..frames {
-            let src = (start + i as i64) as f64 * ratio;
+            let src = start.saturating_add(i as i64) as f64 * ratio;
             if src < 0.0 {
                 continue;
             }
@@ -256,5 +261,23 @@ mod tests {
         // a short bext (no TimeReference) is ignored
         let src = WavSource::parse("short.wav", with_chunk(&wav, b"bext", &[0u8; 100]).into()).unwrap();
         assert_eq!(src.time_reference(), None);
+    }
+
+    /// The `fmt ` channel count and rate size every read: outside the source limits the file is
+    /// refused (65 535 channels made each 2 000-frame read allocate half a gigabyte of silence).
+    #[test]
+    fn hostile_fmt_channels_or_rate_are_refused() {
+        let wav = write_wav16(&[0.0; 64], 2, 48_000);
+        let patched = |ch: u16, rate: u32| {
+            let mut v = wav.clone();
+            v[22..24].copy_from_slice(&ch.to_le_bytes());
+            v[24..28].copy_from_slice(&rate.to_le_bytes());
+            v
+        };
+        assert!(WavSource::parse("ok.wav", patched(2, 48_000).into()).is_ok());
+        assert!(WavSource::parse("ok.wav", patched(crate::MAX_AUDIO_CHANNELS as u16, crate::MAX_AUDIO_SAMPLE_RATE).into()).is_ok());
+        for (ch, rate) in [(u16::MAX, 48_000), (crate::MAX_AUDIO_CHANNELS as u16 + 1, 48_000), (2, 0), (2, u32::MAX)] {
+            assert!(WavSource::parse("bad.wav", patched(ch, rate).into()).is_err(), "{ch} channels at {rate} Hz");
+        }
     }
 }

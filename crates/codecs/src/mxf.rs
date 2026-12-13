@@ -330,7 +330,7 @@ impl MxfSource {
         if let Some(&a0) = atracks.first() {
             let si0 = file.tracks[a0].sound.clone().unwrap_or_default();
             let rate = si0.sample_rate;
-            let mut channels = 0;
+            let mut channels: u32 = 0;
             for &ai in &atracks {
                 let t = &file.tracks[ai];
                 let Some(si) = t.sound.as_ref() else { continue };
@@ -342,11 +342,11 @@ impl MxfSource {
                 let stored = t.stored_sample_frames().saturating_sub(first);
                 let presented = t.duration.map_or(stored, |du| ((du as i128 * n as i128 / d.max(1) as i128) as u64).min(stored));
                 aframes = aframes.min(presented);
-                channels += si.channels.max(1);
+                channels = channels.saturating_add(si.channels.max(1));
                 combined.push((ai, first));
             }
             let sr = if rate.is_valid() { (rate.num as f64 / rate.den as f64).round() as u32 } else { 48_000 };
-            audio = Some(AudioStreamInfo { sample_rate: sr.max(1), channels, codec: file.tracks[a0].codec.name().into(), bits_per_sample: Some(si0.bits) });
+            audio = Some(AudioStreamInfo { sample_rate: sr, channels, codec: file.tracks[a0].codec.name().into(), bits_per_sample: Some(si0.bits) }.clamped());
         }
         if aframes == u64::MAX {
             aframes = 0;
@@ -464,22 +464,22 @@ impl MediaSource for MxfSource {
         let ratio = src_rate as f64 / sample_rate as f64;
         let exact = src_rate == sample_rate;
         let s0 = if exact { start } else { (start as f64 * ratio).floor() as i64 };
-        let need = if exact { frames as i64 } else { (frames as f64 * ratio).ceil() as i64 + 2 };
+        let need = if exact { frames as i64 } else { ((frames as f64 * ratio).ceil() as i64).saturating_add(2) };
         // clip the request to the presented range [0, aframes)
         let a = s0.max(0);
-        let b = (s0 + need).min(self.aframes as i64);
+        let b = s0.saturating_add(need).min(i64::try_from(self.aframes).unwrap_or(i64::MAX));
         let mut src: Vec<Vec<f32>> = vec![vec![0.0; need.max(0) as usize]; ch];
         if b > a {
             let mut c0 = 0;
             for &(ti, first) in &self.atracks {
                 let pcm = self.file.read_pcm(&self.bytes, ti, first + a as u64, (b - a) as usize).map_err(|e| MediaError::Decode(e.to_string()))?;
                 for (k, p) in pcm.into_iter().enumerate() {
-                    if let Some(dst) = src.get_mut(c0 + k) {
-                        let at = (a - s0) as usize;
-                        dst[at..at + p.len()].copy_from_slice(&p);
+                    let at = (a - s0) as usize;
+                    if let Some(dst) = src.get_mut(c0 + k).and_then(|d| d.get_mut(at..at.saturating_add(p.len()))) {
+                        dst.copy_from_slice(&p);
                     }
                 }
-                c0 += self.file.tracks[ti].sound.as_ref().map_or(1, |s| s.channels.max(1) as usize);
+                c0 = c0.saturating_add(self.file.tracks.get(ti).and_then(|t| t.sound.as_ref()).map_or(1, |s| s.channels.max(1) as usize));
             }
         }
         if exact {
@@ -493,7 +493,7 @@ impl MediaSource for MxfSource {
             let f = (pos - i0 as f64) as f32;
             for c in 0..ch {
                 let a = src[c].get(i0).copied().unwrap_or(0.0);
-                let b = src[c].get(i0 + 1).copied().unwrap_or(a);
+                let b = src[c].get(i0.saturating_add(1)).copied().unwrap_or(a);
                 out.channels[c][k] = a + (b - a) * f;
             }
         }

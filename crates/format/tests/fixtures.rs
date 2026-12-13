@@ -84,6 +84,25 @@ fn hostile_audio_stream_counts_and_indices_are_repaired_not_rejected() {
     assert_eq!(loaded.item(ItemId(5)).unwrap().as_media().unwrap().info.audio_streams.len(), filmcraft_media::MAX_AUDIO_STREAMS);
 }
 
+/// A stored channel count or sample rate sizes buffers (an offline clip's silence, the waveform):
+/// out-of-range values are clamped on load, and an in-range stream is left exactly as it was.
+#[test]
+fn hostile_audio_channels_and_sample_rate_are_clamped_on_load() {
+    let mut p = decode(&fixture("v1-edit.fcproj")).unwrap().project;
+    let original = p.item(ItemId(5)).unwrap().as_media().unwrap().info.audio_streams[0].clone();
+    assert!(original.within_limits());
+    assert_eq!(decode(&encode(&p, false)).unwrap().project.item(ItemId(5)).unwrap().as_media().unwrap().info.audio_streams[0], original);
+    for (channels, rate) in [(u32::MAX, 48_000), (0, 0), (2, u32::MAX)] {
+        let media = p.item_mut(ItemId(5)).unwrap().as_media_mut().unwrap();
+        media.info.audio_streams[0].channels = channels;
+        media.info.audio_streams[0].sample_rate = rate;
+        let loaded = decode(&encode(&p, false)).unwrap().project;
+        let stream = &loaded.item(ItemId(5)).unwrap().as_media().unwrap().info.audio_streams[0];
+        assert!(stream.within_limits(), "{channels} ch at {rate} Hz loaded as {stream:?}");
+        assert_eq!(stream.codec, original.codec);
+    }
+}
+
 /// Schema 8 (before M3.10): no time interpolation / Hold Filters / Field Options / source channels
 /// on clips, no audio channel map, subclips without Restrict Trims.
 #[test]

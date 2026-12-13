@@ -184,7 +184,7 @@ impl ConvolutionReverb {
                     let fr = src - i0 as f32;
                     let b = &self.base[c];
                     let v0 = b.get(i0).copied().unwrap_or(0.0);
-                    let v1 = b.get(i0 + 1).copied().unwrap_or(0.0);
+                    let v1 = b.get(i0.saturating_add(1)).copied().unwrap_or(0.0);
                     let mut v = (v0 + (v1 - v0) * fr) * scale.sqrt().recip();
                     if key.2 > 10.5 {
                         v = hp.hp(alf, v);

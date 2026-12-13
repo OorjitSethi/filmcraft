@@ -80,12 +80,38 @@ pub struct VideoStreamInfo {
 /// Most audio streams a source reports (the count comes from the file: never trusted).
 pub const MAX_AUDIO_STREAMS: usize = 64;
 
+/// Most channels an audio stream may report. Real media stays far below (7.1.4 is 12, third-order
+/// ambisonics 16, a 64-channel MADI recording is the outlier); the count comes from the file and
+/// sizes per-channel buffers, so a damaged byte must not ask for billions of them.
+pub const MAX_AUDIO_CHANNELS: u32 = 64;
+
+/// Highest sample rate an audio stream may report (768 kHz, twice DXD). Sources resample to the
+/// sequence rate, so the source rate scales every read buffer.
+pub const MAX_AUDIO_SAMPLE_RATE: u32 = 768_000;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AudioStreamInfo {
     pub sample_rate: u32,
     pub channels: u32,
     pub codec: String,
     pub bits_per_sample: Option<u32>,
+}
+
+impl AudioStreamInfo {
+    /// This stream with its channel count clamped to `1..=`[`MAX_AUDIO_CHANNELS`] and its sample
+    /// rate to `1..=`[`MAX_AUDIO_SAMPLE_RATE`]. Containers build stream info from header fields,
+    /// which are untrusted: every source clamps before the values size a buffer.
+    pub fn clamped(mut self) -> Self {
+        self.channels = self.channels.clamp(1, MAX_AUDIO_CHANNELS);
+        self.sample_rate = self.sample_rate.clamp(1, MAX_AUDIO_SAMPLE_RATE);
+        self
+    }
+
+    /// Whether the channel count and sample rate are already within the limits [`Self::clamped`]
+    /// enforces.
+    pub fn within_limits(&self) -> bool {
+        (1..=MAX_AUDIO_CHANNELS).contains(&self.channels) && (1..=MAX_AUDIO_SAMPLE_RATE).contains(&self.sample_rate)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -337,7 +337,7 @@ impl MkvSource {
                     rate = crate::audio::OPUS_RATE;
                     channels = h.channels as u32;
                 }
-                AudioStreamInfo { sample_rate: rate, channels, codec: codec_label(&t.codec), bits_per_sample: a.bit_depth.map(|b| b as u32) }
+                AudioStreamInfo { sample_rate: rate, channels, codec: codec_label(&t.codec), bits_per_sample: a.bit_depth.map(|b| b as u32) }.clamped()
             })
             .collect();
         let duration = match file.duration_ns() {
@@ -518,13 +518,13 @@ impl MediaSource for MkvSource {
         let ch = ainfo.channels.max(1) as usize;
         let ratio = src_rate as f64 / sample_rate as f64;
         let s0 = (start as f64 * ratio).floor() as i64;
-        let need = (frames as f64 * ratio).ceil() as i64 + 2;
+        let need = ((frames as f64 * ratio).ceil() as i64).saturating_add(2);
         let mut src: Vec<Vec<f32>> = vec![vec![0.0; need.max(0) as usize]; ch];
         let mut st = a.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut i = a.starts.partition_point(|&x| x <= s0).saturating_sub(1);
         while i < n_packets {
             let Some(&pk_start) = a.starts.get(i) else { break };
-            if pk_start >= s0 + need {
+            if pk_start >= s0.saturating_add(need) {
                 break;
             }
             let pk = self.audio_packet(a, ainfo, &mut st, i)?;
@@ -548,7 +548,7 @@ impl MediaSource for MkvSource {
             let f = (pos - i0 as f64) as f32;
             for c in 0..ch {
                 let a = src[c].get(i0).copied().unwrap_or(0.0);
-                let b = src[c].get(i0 + 1).copied().unwrap_or(a);
+                let b = src[c].get(i0.saturating_add(1)).copied().unwrap_or(a);
                 out.channels[c][k] = a + (b - a) * f;
             }
         }
@@ -599,5 +599,23 @@ mod multi_audio_tests {
         assert!((primary.channels[0][20] - 0.25).abs() < 0.001);
         assert!((secondary.channels[0][20] + 0.5).abs() < 0.001);
         assert!(source.audio_stream(2, 0, 50, 48_000).is_err());
+    }
+
+    /// A damaged `Channels` or `SamplingFrequency` element sized the read buffers: one flipped
+    /// byte asked for ~1.9 billion channels and aborted the process allocating 45 GB.
+    #[test]
+    fn hostile_channel_count_and_rate_are_clamped() {
+        for (rate, channels) in [(48_000.0, 1_879_048_192), (1.0e12, 2), (f64::NAN, u64::MAX)] {
+            let mut t = TrackSpec::new(TrackKind::Audio, "A_PCM/INT/LIT");
+            t.audio = Some((rate, channels, Some(16)));
+            let mut writer = MkvWriter::new(std::io::Cursor::new(Vec::new()), vec![t], MuxOptions::default()).unwrap();
+            writer.write_frame(0, 0, true, &[0; 200], Some(4_000_000)).unwrap();
+            let source = super::MkvSource::open("hostile.mkv", writer.finish().unwrap().into_inner().into()).unwrap();
+            let info = &source.info().audio_streams[0];
+            assert!(info.within_limits(), "{rate} Hz, {channels} channels: {info:?}");
+            let buf = source.audio(0, 2_000, 48_000).unwrap();
+            assert_eq!(buf.frames(), 2_000);
+            assert!(buf.channel_count() <= filmcraft_media::MAX_AUDIO_CHANNELS as usize);
+        }
     }
 }

@@ -624,10 +624,14 @@ pub fn decode_dvd_lpcm(data: &[u8], channels: usize, bits: u32) -> Vec<Vec<f32>>
     out
 }
 
-/// Decode interleaved PCM bytes into planar f32.
+/// Decode interleaved PCM bytes into planar f32. A layout from a damaged header (0 bits, more than
+/// [`filmcraft_media::MAX_AUDIO_CHANNELS`] channels) decodes to no samples.
 pub fn decode_pcm(data: &[u8], cfg: &filmcraft_isobmff::PcmConfig) -> Vec<Vec<f32>> {
     let ch = cfg.channels.max(1) as usize;
     let bps = (cfg.bits as usize).div_ceil(8);
+    if bps == 0 || cfg.channels > filmcraft_media::MAX_AUDIO_CHANNELS {
+        return vec![Vec::new(); ch.min(filmcraft_media::MAX_AUDIO_CHANNELS as usize)];
+    }
     let n = data.len() / (bps * ch);
     let mut out = vec![Vec::with_capacity(n); ch];
     for i in 0..n {
@@ -668,7 +672,7 @@ pub fn read_resampled(src: &[Vec<f32>], src_rate: u32, start: i64, frames: usize
     let total = src.first().map_or(0, Vec::len);
     let ratio = src_rate as f64 / rate as f64;
     for i in 0..frames {
-        let pos = (start + i as i64) as f64 * ratio;
+        let pos = start.saturating_add(i as i64) as f64 * ratio;
         if pos < 0.0 {
             continue;
         }
@@ -679,7 +683,7 @@ pub fn read_resampled(src: &[Vec<f32>], src_rate: u32, start: i64, frames: usize
         let f = (pos - i0 as f64) as f32;
         for (c, s) in src.iter().enumerate() {
             let a = s[i0];
-            let b = s.get(i0 + 1).copied().unwrap_or(a);
+            let b = s.get(i0.saturating_add(1)).copied().unwrap_or(a);
             out.channels[c][i] = a + (b - a) * f;
         }
     }
@@ -737,12 +741,10 @@ impl AudioFileSource {
             kind: MediaKind::AudioOnly,
             duration: Tick::from_units(frames as i64, rate as i64),
             video: None,
-            audio_streams: vec![AudioStreamInfo {
-                sample_rate: rate,
-                channels: samples.len() as u32,
-                codec: codec_name,
-                bits_per_sample: track.codec_params.bits_per_sample,
-            }],
+            audio_streams: vec![
+                AudioStreamInfo { sample_rate: rate, channels: samples.len() as u32, codec: codec_name, bits_per_sample: track.codec_params.bits_per_sample }
+                    .clamped(),
+            ],
             container: ext.to_uppercase(),
             start_timecode: None,
             file_size: Some(bytes.len() as u64),
@@ -887,5 +889,31 @@ mod packet_time_tests {
         assert_eq!(fixed_packet_samples(FixedFrames::MpegAudio, &[0xFF, 0xFB, 0x90, 0x44], 48_000), None);
         assert_eq!(fixed_packet_samples(FixedFrames::MpegAudio, &[0xFF], 44_100), None);
         assert_eq!(fixed_packet_samples(FixedFrames::Ac3, &[0x0B, 0x77], 48_000), None);
+    }
+}
+
+#[cfg(test)]
+mod pcm_tests {
+    use filmcraft_isobmff::PcmConfig;
+
+    fn cfg(bits: u16, channels: u32) -> PcmConfig {
+        PcmConfig { bits, float: false, big_endian: false, signed: true, channels, sample_rate: 48_000.0 }
+    }
+
+    #[test]
+    fn pcm_decodes_interleaved_samples() {
+        let out = super::decode_pcm(&[0, 0x40, 0, 0xC0, 0, 0x20, 0, 0xE0], &cfg(16, 2));
+        assert_eq!(out, vec![vec![0.5, 0.25], vec![-0.5, -0.25]]);
+    }
+
+    /// A damaged sample description: 0 bits divided by zero, and billions of channels allocated
+    /// one empty buffer each.
+    #[test]
+    fn hostile_pcm_layouts_decode_to_nothing() {
+        for c in [cfg(0, 2), cfg(16, u32::MAX), cfg(16, filmcraft_media::MAX_AUDIO_CHANNELS + 1)] {
+            let out = super::decode_pcm(&[1; 64], &c);
+            assert!(out.len() <= filmcraft_media::MAX_AUDIO_CHANNELS as usize);
+            assert!(out.iter().all(Vec::is_empty));
+        }
     }
 }

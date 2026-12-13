@@ -215,15 +215,24 @@ pub fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
 /// structural rules such as overlaps are left to the editor, so projects that open today still open.
 fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
     // Out-of-range audio stream data is repaired, not refused: failing the load would lose the
-    // whole project over one bad index. A media item keeps its first `MAX_AUDIO_STREAMS` streams; a
-    // clip pointing past that plays stream 0.
+    // whole project over one bad index. A media item keeps its first `MAX_AUDIO_STREAMS` streams,
+    // each with its channel count and sample rate clamped to the limits sources keep (an offline
+    // clip sizes its silence from them); a clip pointing past that plays stream 0.
     let max = filmcraft_media::MAX_AUDIO_STREAMS;
     for item in loaded.project.items.values_mut() {
         let name = item.name.clone();
         match &mut item.kind {
-            filmcraft_project::ItemKind::Media(m) if m.info.audio_streams.len() > max => {
-                log::warn!("media `{name}`: {} audio streams, keeping the first {max}", m.info.audio_streams.len());
-                m.info.audio_streams.truncate(max);
+            filmcraft_project::ItemKind::Media(m) => {
+                if m.info.audio_streams.len() > max {
+                    log::warn!("media `{name}`: {} audio streams, keeping the first {max}", m.info.audio_streams.len());
+                    m.info.audio_streams.truncate(max);
+                }
+                for stream in &mut m.info.audio_streams {
+                    if !stream.within_limits() {
+                        log::warn!("media `{name}`: audio stream of {} channels at {} Hz, clamped", stream.channels, stream.sample_rate);
+                        *stream = stream.clone().clamped();
+                    }
+                }
             }
             filmcraft_project::ItemKind::Sequence(sequence) => {
                 let sequence = std::sync::Arc::make_mut(sequence);

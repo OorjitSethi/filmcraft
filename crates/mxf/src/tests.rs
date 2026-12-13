@@ -288,6 +288,18 @@ fn key_frames_from_index_flags_for_long_gop() {
 }
 
 #[test]
+fn sync_before_on_a_track_without_pictures_is_zero() {
+    // a sound track, or a picture track whose index lost every entry: indexed `samples[0]` and panicked
+    let (to, flags) = ipbb();
+    let m = open(&build(7, |i| vec![0, 0, 0, 1, 9, 0x10, i as u8], &to, &flags)).unwrap();
+    let mut t = m.tracks[m.track_of_kind(TrackKind::Picture).unwrap()].clone();
+    t.samples.clear();
+    for i in [0, 1, 5, usize::MAX] {
+        assert_eq!(t.sync_before(i), 0);
+    }
+}
+
+#[test]
 fn missing_temporal_offsets_with_b_pictures_ask_for_reordering() {
     let (_, flags) = ipbb();
     let m = open(&build(7, prores_like, &[], &flags)).unwrap();

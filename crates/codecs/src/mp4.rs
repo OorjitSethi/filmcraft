@@ -353,7 +353,12 @@ impl Mp4Source {
                 st.last_decoded = Some(i);
                 match r {
                     Ok(v) => v,
-                    Err(_) => vec![vec![0.0; sample.duration as usize]; ainfo.channels.max(1) as usize],
+                    // silence for the packet's duration: a header field, so at most one second at
+                    // the highest sample rate (a damaged `stts` must not size a giant buffer)
+                    Err(_) => {
+                        let frames = sample.duration.min(filmcraft_media::MAX_AUDIO_SAMPLE_RATE) as usize;
+                        vec![vec![0.0; frames]; ainfo.channels.clamp(1, filmcraft_media::MAX_AUDIO_CHANNELS) as usize]
+                    }
                 }
             }
         };
@@ -422,7 +427,7 @@ impl MediaSource for Mp4Source {
         // (in i128: a hostile edit list can make the offset large enough to overflow i64)
         let offset = i128::from(a.offset) * i128::from(src_rate) / i128::from(track.timescale.max(1));
         let s0 = i64::try_from(i128::from(p0) - offset).unwrap_or(if offset > 0 { i64::MIN } else { i64::MAX });
-        let need = (frames as f64 * ratio).ceil() as i64 + 2;
+        let need = ((frames as f64 * ratio).ceil() as i64).saturating_add(2);
         let mut src: Vec<Vec<f32>> = vec![vec![0.0; need.max(0) as usize]; ch];
         let mut st = a.state.lock().unwrap_or_else(|e| e.into_inner());
         let first = a.starts.partition_point(|&x| x <= s0.max(0)).saturating_sub(1);
@@ -463,7 +468,7 @@ impl MediaSource for Mp4Source {
             let f = (pos - i0 as f64) as f32;
             for c in 0..ch {
                 let a = src[c].get(i0).copied().unwrap_or(0.0);
-                let b = src[c].get(i0 + 1).copied().unwrap_or(a);
+                let b = src[c].get(i0.saturating_add(1)).copied().unwrap_or(a);
                 out.channels[c][k] = a + (b - a) * f;
             }
         }
@@ -499,7 +504,7 @@ fn audio_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option
         CodecConfig::Opus(o) => (crate::audio::OPUS_RATE, (o.output_channels as u32).max(1), None),
         _ => (if ap.sample_rate > 0.0 { ap.sample_rate as u32 } else { t.timescale }, ap.channels.max(1), None),
     };
-    Some(AudioStreamInfo { sample_rate: rate.max(1), channels: ch.max(1), codec: codec_label(&entry.codec), bits_per_sample: bits })
+    Some(AudioStreamInfo { sample_rate: rate, channels: ch, codec: codec_label(&entry.codec), bits_per_sample: bits }.clamped())
 }
 
 fn codec_label(c: &CodecConfig) -> String {
